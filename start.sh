@@ -391,18 +391,47 @@ if (( ATTIC_ACTIVE[1] == 1 )); then
   )
 fi
 
+if [[ "${WORKER_CARVEOUT:-0}" == 1 && "${ATTIC_ACTIVE[1]:-0}" != 1 ]]; then
+  _wc_sock="${WORKER_CARVEOUT_SOCKET:-/run/spark-attic/attic.sock}"
+  _wc_key="${WORKER_CARVEOUT_KEY_FILE:-/etc/spark-attic/key}"
+  _wc_sock_dir="${_wc_sock%/*}"
+  ATTIC_VOL_R1="-v $(printf '%q' "$_wc_sock_dir"):$(printf '%q' "$_wc_sock_dir") -v $(printf '%q' "$_wc_key"):$(printf '%q' "$_wc_key"):ro"
+  ATTIC_ENV_R1=(
+    "TF_CUDA_CARVEOUT=1"
+    "TF_CUDA_CARVEOUT_SOURCE=${WORKER_CARVEOUT_SOURCE:-daemon}"
+    "TF_CUDA_CARVEOUT_SOCKET=$_wc_sock"
+    "TF_CUDA_CARVEOUT_KEY_FILE=$_wc_key"
+    "TF_CUDA_CARVEOUT_MIB=${WORKER_CARVEOUT_MIB:-2044}"
+  )
+  unset _wc_sock _wc_key _wc_sock_dir
+fi
+
 cmd1="tf-dsv41 follow /model /assets"
-remote="mkdir -p $WORKER_PREPARED_DIR $WORKER_SESSIONS_DIR $WORKER_RUNTIME_CACHE_DIR && \
+WORKER_MKDIR_DIRS="$WORKER_PREPARED_DIR $WORKER_SESSIONS_DIR $WORKER_RUNTIME_CACHE_DIR"
+WORKER_PREPARED_MOUNT="-v $WORKER_PREPARED_DIR:/prepared"
+WORKER_ENGINE_ENV=("${ENGINE_ENV[@]}")
+if [[ "${WORKER_WEIGHTS_NFS:-0}" == 1 ]]; then
+  (( DRY )) || ensure_nfs_volume 1
+  WORKER_MKDIR_DIRS="$WORKER_SESSIONS_DIR $WORKER_RUNTIME_CACHE_DIR"
+  WORKER_PREPARED_MOUNT=""
+  WORKER_ENGINE_ENV=()
+  for _e in "${ENGINE_ENV[@]}"; do
+    [[ "$_e" == TF_DSV41_PREPARED=* || "$_e" == TF_DSV41_PREPARED_WRITE=* ]] && continue
+    WORKER_ENGINE_ENV+=("$_e")
+  done
+  unset _e
+fi
+remote="mkdir -p $WORKER_MKDIR_DIRS && \
   docker run -d --name $CONTAINER_NAME $RUN_ARGS $SECCOMP_ARG_WORKER \
     -v $WORKER_MODEL_DIR:/model:ro \
     -v $WORKER_ENGRAM_DIR:/engram:ro \
     -v $WORKER_ASSETS_DIR:/assets:ro \
     -v $WORKER_RANK_SECRET_FILE:/run/secrets/rank-secret:ro \
-    -v $WORKER_PREPARED_DIR:/prepared \
+    ${WORKER_PREPARED_MOUNT:+$WORKER_PREPARED_MOUNT }\
     -v $WORKER_SESSIONS_DIR:/sessions \
     -v $WORKER_RUNTIME_CACHE_DIR:/cache \
     ${ATTIC_VOL_R1} \
-    $(envs "${ENGINE_ENV[@]}" "${ATTIC_ENV_R1[@]}" "TF_TP_RANK=1" "TF_TP_ROCE_HCA=${NODE_HCAS[1]}") \
+    $(envs "${WORKER_ENGINE_ENV[@]}" "${ATTIC_ENV_R1[@]}" "TF_TP_RANK=1" "TF_TP_ROCE_HCA=${NODE_HCAS[1]}") \
     $(rank_nccl_env 1) \
     $IMAGE $cmd1"
 

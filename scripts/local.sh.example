@@ -37,6 +37,11 @@ WORKER=user@192.0.2.2          # SSH target of the second Spark (key-based: ssh-
 # SPARK_ATTIC_MIB=auto          # auto (largest free run up to SPARK_ATTIC_MAX_MIB) or even integer MiB (e.g. 1792, 2044)
 # SPARK_ATTIC_MAX_MIB=2044
 
+# Optional: cluster storage & worker-only carveout overrides.
+# SESSION_DISK=""              # Set empty to keep prefix sessions in KV pool + RAM (skip /sessions disk writes/SHA scan)
+# WORKER_WEIGHTS_NFS=1         # Mount NFS_VOLUME read-only on worker instead of rsyncing weights to worker NVMe
+# WORKER_CARVEOUT=1            # Enable spark-attic display carveout on worker rank 1 only (set WORKER_CARVEOUT_MIB=2044)
+
 # Optional: Hugging Face cache / token (used by prepare.sh to download 1214 Engram shards 47 & 48).
 # HF_CACHE=$HOME/.cache/huggingface
 # HF_TOKEN=hf_...

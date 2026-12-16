@@ -92,9 +92,17 @@ ver, ab = q.get("version"), q.get("avg_bits")
 print(f"Verified EXL3 mul1 checkpoint (version={ver}, avg_bits={ab})")
 ' "$MODEL_DIR/config.json"
 
-log "Syncing $MODEL_DIR to $(worker_host 1):$WORKER_MODEL_DIR"
-worker 1 "mkdir -p '$WORKER_MODEL_DIR'"
-rsync -a --delete --info=progress2 "$MODEL_DIR/" "$(worker_host 1):$WORKER_MODEL_DIR/"
+if [[ "${WORKER_WEIGHTS_NFS:-0}" == 1 ]]; then
+  log "Configuring read-only NFSv4.2 volume $NFS_VOLUME on $(worker_host 1) -> $(nfs_server 1):$NFS_PATH (no local weight copy on worker)"
+  ensure_nfs_volume 1
+  worker 1 "docker run --rm --entrypoint sh -v '$NFS_VOLUME:/model:ro' '$IMAGE' -ec 'test -s /model/config.json && test -s /model/tokenizer.json && test -s /model/model.safetensors.index.json'" \
+    || die "$(worker_host 1) cannot read weights via NFS volume $NFS_VOLUME ($(nfs_server 1):$NFS_PATH)"
+  log "Verified $(worker_host 1) can read /model via NFS volume $NFS_VOLUME over CX7"
+else
+  log "Syncing $MODEL_DIR to $(worker_host 1):$WORKER_MODEL_DIR"
+  worker 1 "mkdir -p '$WORKER_MODEL_DIR'"
+  rsync -a --delete --info=progress2 "$MODEL_DIR/" "$(worker_host 1):$WORKER_MODEL_DIR/"
+fi
 
 # ---------------------------------------------------------------- 4. external Engram shards (packed per rank)
 have_r0=0
@@ -152,7 +160,11 @@ fi
 
 # ---------------------------------------------------------------- 5. runtime assets (token map, rope.bin, Triton AOT)
 ./scripts/generate_assets.sh
-W_ASSETS_RESOLVED=$(worker 1 "mkdir -p $WORKER_ASSETS_DIR $WORKER_PREPARED_DIR $WORKER_SESSIONS_DIR $WORKER_RUNTIME_CACHE_DIR && eval echo $WORKER_ASSETS_DIR")
+if [[ "${WORKER_WEIGHTS_NFS:-0}" == 1 ]]; then
+  W_ASSETS_RESOLVED=$(worker 1 "mkdir -p $WORKER_ASSETS_DIR $WORKER_SESSIONS_DIR $WORKER_RUNTIME_CACHE_DIR && eval echo $WORKER_ASSETS_DIR")
+else
+  W_ASSETS_RESOLVED=$(worker 1 "mkdir -p $WORKER_ASSETS_DIR $WORKER_PREPARED_DIR $WORKER_SESSIONS_DIR $WORKER_RUNTIME_CACHE_DIR && eval echo $WORKER_ASSETS_DIR")
+fi
 log "Syncing runtime assets to $(worker_host 1):$W_ASSETS_RESOLVED"
 rsync -a --delete "$ASSETS_DIR/" "$(worker_host 1):$W_ASSETS_RESOLVED/"
 
