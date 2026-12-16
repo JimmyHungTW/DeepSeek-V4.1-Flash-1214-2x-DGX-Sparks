@@ -213,6 +213,7 @@ VISION_MAX_IMAGES="${VISION_MAX_IMAGES:-50}"
 VISION_MAX_ROWS="${VISION_MAX_ROWS:-40000}"
 VISION_CONTAINER="${VISION_CONTAINER:-dsv41-vision}"
 VISION_WAIT="${VISION_WAIT:-300}"
+VISION_CACHE="${VISION_CACHE:-}"
 SECCOMP_IO_URING="${SECCOMP_IO_URING:-1}"
 # spark-attic (https://github.com/bertholomus/spark-attic): lend unused GB10 display carveout to KV pool.
 #   auto : enable per rank where atticd is ready with free carveout memory (default)
@@ -239,6 +240,9 @@ HEAD_NFS_SERVER="${HEAD_NFS_SERVER:-}"
 HEAD_NFS_VOLUME="${HEAD_NFS_VOLUME:-dsv41-hf-head}"
 
 CACHE_ROOT="${CACHE_ROOT:-$HOME/.cache/dsv41-tensorfold}"
+VISION_CACHE_DIR="${VISION_CACHE_DIR-$CACHE_ROOT/vision-cache}"
+WORKER_VISION_CACHE_DIR="${WORKER_VISION_CACHE_DIR-\$HOME/.cache/dsv41-tensorfold/vision-cache}"
+VISION_CACHE_GIB="${VISION_CACHE_GIB:-4}"
 HEAD_ENGRAM_DIR="${HEAD_ENGRAM_DIR:-$CACHE_ROOT/engram-${ENGRAM_REVISION:0:8}-r0}"
 WORKER_ENGRAM_DIR="${WORKER_ENGRAM_DIR:-\$HOME/.cache/dsv41-tensorfold/engram-${ENGRAM_REVISION:0:8}-r1}"
 ASSETS_DIR="${ASSETS_DIR:-$CACHE_ROOT/assets-${MODEL_NAME}-ctx${CONTEXT}}"
@@ -384,6 +388,7 @@ dsv41_engine_env() {
     "TF_DSV41_VISION_MAX_IMAGES=$VISION_MAX_IMAGES"
     "TF_DSV41_VISION_MAX_ROWS=$VISION_MAX_ROWS"
   )
+  [[ -z "$VISION_CACHE" ]] || _out+=("TF_DSV41_VISION_CACHE=$VISION_CACHE")
   [[ -z "$EXPERT_TOPP" ]] || _out+=("TF_DSV41_EXPERT_TOPP=$EXPERT_TOPP")
   [[ -z "$DRAFT_TEMP_SCALE" ]] || _out+=("TF_DSV41_DRAFT_TEMP_SCALE=$DRAFT_TEMP_SCALE")
   [[ "$PF_4K" != "1" ]] || _out+=("TF_DSV41_PF_4K=1" "TF_DSV41_PF_4K_MEMORY_OK=1")

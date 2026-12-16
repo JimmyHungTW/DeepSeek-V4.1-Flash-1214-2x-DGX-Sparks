@@ -52,6 +52,8 @@ p.add_argument("--max-bytes", type=int, default=32 << 20)  # per fetched image
 p.add_argument("--max-video-bytes", type=int, default=128 << 20)
 p.add_argument("--video-timeout-s", type=float, default=60)
 p.add_argument("--idle-unload-s", type=float, default=0)   # 0: keep the weights resident
+p.add_argument("--cache-dir", default=os.environ.get("VISION_CACHE_DIR", ""))
+p.add_argument("--cache-gib", type=float, default=float(os.environ.get("VISION_CACHE_GIB", "4.0")))
 a = p.parse_args()
 
 _repo_inf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inference")
@@ -295,17 +297,101 @@ def row_limit(req):
     return limit
 
 
+def _cache_get(cache_dir: str, sha_hex: str):
+    if not cache_dir:
+        return None
+    meta_path = os.path.join(cache_dir, f"{sha_hex}.json")
+    blob_path = os.path.join(cache_dir, f"{sha_hex}.bf16")
+    try:
+        with open(meta_path, "r") as f:
+            meta = json.load(f)
+        if not isinstance(meta, dict) or meta.get("v") != 1:
+            return None
+        rows = int(meta["rows"])
+        if rows <= 0 or not isinstance(meta.get("grid"), list) or len(meta["grid"]) != 4:
+            return None
+        with open(blob_path, "rb") as f:
+            blob = f.read()
+        if len(blob) != rows * 5120 * 2:
+            return None
+        os.utime(blob_path, None)
+        return meta, blob
+    except Exception:
+        return None
+
+
+def _cache_put(cache_dir: str, sha_hex: str, meta: dict, blob: bytes, max_bytes: int):
+    if not cache_dir or max_bytes <= 0:
+        return
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        pid = os.getpid()
+        tmp_blob = os.path.join(cache_dir, f"{sha_hex}.bf16.tmp.{pid}")
+        tmp_meta = os.path.join(cache_dir, f"{sha_hex}.json.tmp.{pid}")
+        dst_blob = os.path.join(cache_dir, f"{sha_hex}.bf16")
+        dst_meta = os.path.join(cache_dir, f"{sha_hex}.json")
+        with open(tmp_blob, "wb") as f:
+            f.write(blob)
+        with open(tmp_meta, "w") as f:
+            json.dump(meta, f)
+        os.replace(tmp_blob, dst_blob)
+        os.replace(tmp_meta, dst_meta)
+        entries = []
+        total_bytes = 0
+        with os.scandir(cache_dir) as it:
+            for e in it:
+                if e.name.endswith(".bf16") and e.is_file(follow_symlinks=False):
+                    st = e.stat(follow_symlinks=False)
+                    entries.append((st.st_mtime, st.st_size, e.path))
+                    total_bytes += st.st_size
+        if total_bytes > max_bytes:
+            entries.sort(key=lambda x: x[0])
+            for _, sz, bpath in entries:
+                if total_bytes <= max_bytes:
+                    break
+                jpath = bpath[:-5] + ".json"
+                for pth in (bpath, jpath):
+                    try:
+                        os.unlink(pth)
+                    except OSError:
+                        pass
+                total_bytes -= sz
+    except Exception as e:
+        log("vision cache write warn:", repr(e))
+
+
 def handle(req):
     recs = req.get("images") or []
     if not recs or len(recs) > a.max_images:
         raise ValueError("between 1 and %d images per request" % a.max_images)
     limit, total = row_limit(req), 0
+    max_cache_bytes = int(max(0.0, a.cache_gib) * (1 << 30))
     out, blobs = [], []
+    ran_gpu = False
     with _lock:
         try:
             for k, r in enumerate(recs, 1):
                 t0 = time.time()
                 raw = fetch(r)
+                h_bytes = hashlib.sha256(raw).digest()
+                sha_hex = h_bytes.hex()
+                h64 = int.from_bytes(h_bytes[:8], "little")
+                cached = _cache_get(a.cache_dir, sha_hex) if a.cache_dir else None
+                if cached is not None:
+                    meta, blob = cached
+                    rows = int(meta["rows"])
+                    g = tuple(meta["grid"])
+                    total += rows
+                    if total > limit:
+                        raise TooManyRows("at most %d image tokens per request; the first %d of %d images already take %d"
+                                          % (limit, k, len(recs), total))
+                    ms = 1e3 * (time.time() - t0)
+                    blobs.append(blob)
+                    out.append({"rows": rows, "hash": h64, "grid": list(g), "ms": round(ms, 1),
+                                "bytes": len(raw)})
+                    log(f"image {len(raw)} B -> {g[2]}x{g[3]} tokens ({rows} rows) in {ms:.0f} ms [cache hit]")
+                    continue
+                ran_gpu = True
                 patches, types, grid = measure(raw)
                 total += types.numel()
                 if total > limit:  # stop here, before the ViT runs on this image: it and the rest are never encoded
@@ -315,16 +401,19 @@ def handle(req):
                 assert span.shape[0] == types.numel(), (span.shape, types.numel())
                 torch.cuda.synchronize()
                 ms = 1e3 * (time.time() - t0)
-                blobs.append(span.view(torch.int16).cpu().numpy().tobytes())
+                blob = span.view(torch.int16).cpu().numpy().tobytes()
                 rows = span.shape[0]
                 del patches, types, span
-                h = hashlib.sha256(raw).digest()
-                out.append({"rows": rows, "hash": int.from_bytes(h[:8], "little"), "grid": g, "ms": round(ms, 1),
+                if a.cache_dir:
+                    _cache_put(a.cache_dir, sha_hex, {"v": 1, "rows": rows, "hash": h64, "grid": list(g)}, blob, max_cache_bytes)
+                blobs.append(blob)
+                out.append({"rows": rows, "hash": h64, "grid": list(g), "ms": round(ms, 1),
                             "bytes": len(raw)})
                 log(f"image {len(raw)} B -> {g[2]}x{g[3]} tokens ({rows} rows) in {ms:.0f} ms")
         finally:
-            gc.collect()
-            torch.cuda.empty_cache()
+            if ran_gpu:
+                gc.collect()
+                torch.cuda.empty_cache()
     return out, b"".join(blobs)
 
 

@@ -26,6 +26,10 @@ WORKER=user@192.0.2.2          # SSH target of the second Spark (key-based: ssh-
 # VISION_ON_WORKER=0
 # VISION_MAX_IMAGES=50
 # VISION_MAX_ROWS=40000
+# VISION_CACHE=1               # Cross-image content-hashed prefix KV cache (set 0 for 0076 text-before-first-image only)
+# VISION_CACHE_GIB=4           # NVMe ViT embedding LRU cache cap (set VISION_CACHE_DIR="" to disable)
+# VISION_CACHE_DIR=$HOME/.cache/dsv41-tensorfold/vision-cache
+# WORKER_VISION_CACHE_DIR=$HOME/.cache/dsv41-tensorfold/vision-cache
 
 # Optional: spark-attic GB10 display carveout (https://github.com/bertholomus/spark-attic).
 # Defaults to auto: borrows unused display memory (~2 GiB/Spark on headless nodes) for the KV pool whenever atticd is ready.
